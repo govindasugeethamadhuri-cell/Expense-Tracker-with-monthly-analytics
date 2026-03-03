@@ -1,0 +1,213 @@
+Expense Tracker with monthly analytics
+import javafx.application.Application;
+import javafx.collections.*;
+import javafx.scene.Scene;
+import javafx.scene.control.*;
+import javafx.scene.layout.VBox;
+import javafx.stage.Stage;
+
+import java.io.FileWriter;
+import java.sql.*;
+import java.time.LocalDate;
+import java.util.*;
+
+import org.jfree.chart.ChartFactory;
+import org.jfree.chart.ChartFrame;
+import org.jfree.chart.JFreeChart;
+import org.jfree.data.general.DefaultPieDataset;
+
+public class ExpenseTracker extends Application {
+
+    private static final String DB_URL = "jdbc:sqlite:expenses.db";
+    private TableView<String> table = new TableView<>();
+
+    public static void main(String[] args) {
+        launch(args);
+    }
+
+    @Override
+    public void start(Stage stage) {
+
+        initializeDatabase();
+
+        TextField amountField = new TextField();
+        amountField.setPromptText("Amount");
+
+        TextField categoryField = new TextField();
+        categoryField.setPromptText("Category");
+
+        TextField descField = new TextField();
+        descField.setPromptText("Description");
+
+        DatePicker datePicker = new DatePicker(LocalDate.now());
+
+        Button addBtn = new Button("Add Expense");
+        Button chartBtn = new Button("Show Monthly Analytics");
+        Button exportBtn = new Button("Export CSV");
+
+        addBtn.setOnAction(e -> {
+            try {
+                addCategory(categoryField.getText());
+                addExpense(
+                        Double.parseDouble(amountField.getText()),
+                        categoryField.getText(),
+                        descField.getText(),
+                        datePicker.getValue()
+                );
+                loadTable();
+            } catch (Exception ex) {
+                ex.printStackTrace();
+            }
+        });
+
+        chartBtn.setOnAction(e -> showChart());
+        exportBtn.setOnAction(e -> exportCSV());
+
+        VBox layout = new VBox(10,
+                amountField,
+                categoryField,
+                descField,
+                datePicker,
+                addBtn,
+                chartBtn,
+                exportBtn,
+                table
+        );
+
+        loadTable();
+
+        stage.setScene(new Scene(layout, 600, 600));
+        stage.setTitle("Expense Tracker");
+        stage.show();
+    }
+
+    private Connection connect() throws SQLException {
+        return DriverManager.getConnection(DB_URL);
+    }
+
+    private void initializeDatabase() {
+        try (Connection conn = connect();
+             Statement stmt = conn.createStatement()) {
+
+            stmt.execute("CREATE TABLE IF NOT EXISTS categories (" +
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT," +
+                    "name TEXT UNIQUE)");
+
+            stmt.execute("CREATE TABLE IF NOT EXISTS expenses (" +
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT," +
+                    "amount REAL," +
+                    "category_id INTEGER," +
+                    "description TEXT," +
+                    "date TEXT," +
+                    "FOREIGN KEY(category_id) REFERENCES categories(id))");
+
+        } catch (SQLException e) {
+            e.printStackTrace();
+        }
+    }
+
+    private void addCategory(String name) throws SQLException {
+        String sql = "INSERT OR IGNORE INTO categories(name) VALUES(?)";
+        try (Connection conn = connect();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, name);
+            ps.executeUpdate();
+        }
+    }
+
+    private void addExpense(double amount, String category, String desc, LocalDate date) throws SQLException {
+        String sql = "INSERT INTO expenses(amount, category_id, description, date) " +
+                "VALUES(?, (SELECT id FROM categories WHERE name=?), ?, ?)";
+        try (Connection conn = connect();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setDouble(1, amount);
+            ps.setString(2, category);
+            ps.setString(3, desc);
+            ps.setString(4, date.toString());
+            ps.executeUpdate();
+        }
+    }
+
+    private void loadTable() {
+        table.getItems().clear();
+        try (Connection conn = connect();
+             Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery(
+                     "SELECT e.amount, c.name, e.description, e.date " +
+                             "FROM expenses e JOIN categories c ON e.category_id=c.id")) {
+
+            while (rs.next()) {
+                table.getItems().add(
+                        rs.getDouble(1) + " | " +
+                                rs.getString(2) + " | " +
+                                rs.getString(3) + " | " +
+                                rs.getString(4)
+                );
+            }
+
+        } catch (SQLException e) {
+            e.printStackTrace();
+        }
+    }
+
+    private void showChart() {
+        try (Connection conn = connect()) {
+
+            String month = LocalDate.now().toString().substring(0, 7);
+
+            String sql = "SELECT c.name, SUM(e.amount) FROM expenses e " +
+                    "JOIN categories c ON e.category_id=c.id " +
+                    "WHERE strftime('%Y-%m', e.date)=? GROUP BY c.name";
+
+            PreparedStatement ps = conn.prepareStatement(sql);
+            ps.setString(1, month);
+
+            ResultSet rs = ps.executeQuery();
+
+            DefaultPieDataset dataset = new DefaultPieDataset();
+
+            while (rs.next()) {
+                dataset.setValue(rs.getString(1), rs.getDouble(2));
+            }
+
+            JFreeChart chart = ChartFactory.createPieChart(
+                    "Monthly Expense Breakdown",
+                    dataset,
+                    true, true, false);
+
+            ChartFrame frame = new ChartFrame("Analytics", chart);
+            frame.pack();
+            frame.setVisible(true);
+
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+    private void exportCSV() {
+        try (Connection conn = connect();
+             Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery(
+                     "SELECT e.id, e.amount, c.name, e.description, e.date " +
+                             "FROM expenses e JOIN categories c ON e.category_id=c.id");
+             FileWriter writer = new FileWriter("expenses.csv")) {
+
+            writer.append("ID,Amount,Category,Description,Date\n");
+
+            while (rs.next()) {
+                writer.append(
+                        rs.getInt(1) + "," +
+                                rs.getDouble(2) + "," +
+                                rs.getString(3) + "," +
+                                rs.getString(4) + "," +
+                                rs.getString(5) + "\n"
+                );
+            }
+
+            writer.flush();
+
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+}
